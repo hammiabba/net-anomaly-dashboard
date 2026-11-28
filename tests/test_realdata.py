@@ -10,7 +10,8 @@ from realdata.cicids import (
     log_scale, parse_timestamps,
 )
 from realdata.evaluate import (
-    compare_feature_sets, evaluate_minutes, load_minutes, select_features,
+    compare_feature_sets, equal_alarm_comparison, evaluate_minutes,
+    flag_with_alarm_budget, load_minutes, select_features,
 )
 
 # Same quirks as the real files: leading spaces in names, a duplicated-ish
@@ -257,3 +258,37 @@ def test_load_minutes_rebuilds_stale_cache(fake_csv, tmp_path):
     m = load_minutes(fake_csv.parent, cache=cache, verbose=False)
     assert set(ALL_FEATURE_COLUMNS) <= set(m.columns)
     assert set(ALL_FEATURE_COLUMNS) <= set(pd.read_pickle(cache).columns)
+
+
+def test_flag_with_alarm_budget():
+    scores = np.array([9.0, 8.0, 7.0, 6.0, 5.0, 1.0])
+    y = np.array([1, 0, 1, 0, 0, 1])
+    # budget 1: benign scores 8, 6, 5 -> threshold just below 8 is 6
+    assert flag_with_alarm_budget(scores, y, 1).tolist() == [1, 1, 1, 0, 0, 0]
+    assert flag_with_alarm_budget(scores, y, 0).tolist() == [1, 0, 0, 0, 0, 0]
+    assert flag_with_alarm_budget(scores, y, 3).tolist() == [1] * 6
+    # ties at the cut are not flagged, so the budget is never exceeded
+    tied = np.array([5.0, 5.0, 5.0, 9.0])
+    pred = flag_with_alarm_budget(tied, np.array([0, 0, 0, 1]), 1)
+    assert pred.tolist() == [0, 0, 0, 1]
+    with pytest.raises(ValueError):
+        flag_with_alarm_budget(scores, y, -1)
+
+
+def test_equal_alarm_comparison():
+    by_set = compare_feature_sets(_minutes_with_quiet_attack())
+    eq = equal_alarm_comparison(by_set)
+    assert eq["_budget"] == by_set["old"]["zscore_robust"]["false_alarms"]
+    for fs in ("old", "new"):
+        for r in eq[fs].values():
+            assert r["false_alarms"] <= eq["_budget"]
+    assert eq["new"]["zscore_robust"]["recall_by_type"]["SSH-Patator"] == 1.0
+    assert eq["new"]["zscore_robust"]["recall"] >= eq["old"]["zscore_robust"]["recall"]
+
+    eq5 = equal_alarm_comparison(by_set, budget=5)
+    assert eq5["_budget"] == 5
+    assert all(r["false_alarms"] <= 5 for r in eq5["new"].values())
+    # one feature set only: budget falls back to that set's robust Z
+    only_new = {"new": by_set["new"]}
+    assert (equal_alarm_comparison(only_new)["_budget"]
+            == by_set["new"]["zscore_robust"]["false_alarms"])
