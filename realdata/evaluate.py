@@ -14,6 +14,15 @@ Two feature sets are compared side by side:
 Example:
     python -m realdata.evaluate --data-dir ~/data/cicids2017
     python -m realdata.evaluate --features new                    # one set only
+    python -m realdata.evaluate --alarm-budget 100                # equal-alarm check
+
+Equal-false-alarm check: a detector that flags more minutes catches more
+attacks but also raises more false alarms, so comparing recall at each
+detector's default threshold mixes the two. The check moves every
+detector's threshold until it raises the same number of false alarms (by
+default, as many as robust Z on the old features) and compares recall
+there. The threshold is chosen using the test labels, so this is a way to
+compare feature sets fairly, not a setting you could deploy.
     python -m realdata.evaluate --cache /tmp/cicids_minutes.pkl   # faster reruns
 """
 
@@ -87,6 +96,7 @@ def evaluate_minutes(minutes: pd.DataFrame, z_threshold: float = 3.0,
         p, r, f1, _ = precision_recall_fscore_support(
             y, pred, average="binary", zero_division=0)
         results[name] = {
+            "scores": det.score(X_test),
             "precision": float(p), "recall": float(r), "f1": float(f1),
             "false_alarms": int(((pred == 1) & (y == 0)).sum()),
             "flagged": int(pred.sum()),
@@ -100,8 +110,79 @@ def evaluate_minutes(minutes: pd.DataFrame, z_threshold: float = 3.0,
         "n_attack_test": int(y.sum()), "n_benign_test": int((y == 0).sum()),
         "minutes_by_type": test["attack_type"].value_counts().to_dict(),
         "feature_set": feature_set,
+        "y": y, "attack_type": test["attack_type"].to_numpy(),
     }
     return results
+
+
+BASELINE = ("old", "zscore_robust")  # default alarm budget comes from here
+
+
+def flag_with_alarm_budget(scores: np.ndarray, y: np.ndarray,
+                           budget: int) -> np.ndarray:
+    """Flag the highest-scoring minutes, raising at most ``budget`` false
+    alarms: the threshold sits just below the (budget+1)-th highest benign
+    score. Ties at that score are not flagged, so there may be fewer."""
+    scores, y = np.asarray(scores, float), np.asarray(y)
+    benign = np.sort(scores[y == 0])[::-1]
+    if budget < 0:
+        raise ValueError("budget must be >= 0")
+    if budget >= len(benign):
+        return np.ones(len(scores), int)
+    return (scores > benign[budget]).astype(int)
+
+
+def equal_alarm_comparison(by_set: dict, budget: int | None = None) -> dict:
+    """Recall (overall and per attack type) of every detector when each is
+    allowed exactly ``budget`` false alarms. ``budget=None`` uses the false
+    alarms of robust Z on the old features."""
+    if budget is None:
+        fs, det = BASELINE if BASELINE[0] in by_set else (next(iter(by_set)), BASELINE[1])
+        budget = by_set[fs][det]["false_alarms"]
+    out = {"_budget": int(budget)}
+    for fs, results in by_set.items():
+        meta = results["_meta"]
+        y, types = meta["y"], meta["attack_type"]
+        out[fs] = {}
+        for name, r in results.items():
+            if name == "_meta":
+                continue
+            pred = flag_with_alarm_budget(r["scores"], y, budget)
+            out[fs][name] = {
+                "recall": float(pred[y == 1].mean()) if y.any() else 0.0,
+                "false_alarms": int(((pred == 1) & (y == 0)).sum()),
+                "recall_by_type": {t: float(pred[types == t].mean())
+                                   for t in r["recall_by_type"]},
+            }
+    return out
+
+
+def print_equal_alarms(eq: dict) -> None:
+    sets = [k for k in eq if k != "_budget"]
+    names = list(eq[sets[0]])
+    arrow = " -> ".join(sets)
+    print(f"\nequal-false-alarm check: every detector allowed "
+          f"{eq['_budget']} false alarms")
+    print("(threshold picked with the test labels; for comparing, not deploying)")
+    header = f"{'detector':<16}" + "".join(f"{'recall ' + fs:>14}" for fs in sets)
+    print(header)
+    print("-" * len(header))
+    for n in names:
+        print(f"{n:<16}" + "".join(f"{eq[fs][n]['recall']:>14.3f}" for fs in sets))
+
+    print(f"\nrecall per attack type at equal false alarms ({arrow}):")
+    types = list(eq[sets[0]][names[0]]["recall_by_type"])
+    width = max(len(t) for t in types) + 2
+    cell = 16
+    header = f"{'attack type':<{width}}" + "".join(f"{n:>{cell}}" for n in names)
+    print(header)
+    print("-" * len(header))
+    for t in types:
+        row = f"{t:<{width}}"
+        for n in names:
+            vals = "->".join(f"{eq[fs][n]['recall_by_type'][t]:.2f}" for fs in sets)
+            row += f"{vals:>{cell}}"
+        print(row)
 
 
 def compare_feature_sets(minutes: pd.DataFrame, z_threshold: float = 3.0,
@@ -214,15 +295,26 @@ def main() -> None:
                         default="both",
                         help="feature set to evaluate (default: old and new "
                              "side by side)")
+    parser.add_argument("--alarm-budget", type=int, default=None,
+                        help="false alarms allowed per detector in the "
+                             "equal-false-alarm check (default: as many as "
+                             "robust Z on the old features)")
+    parser.add_argument("--no-equal-alarms", action="store_true",
+                        help="skip the equal-false-alarm check")
     args = parser.parse_args()
 
     minutes = load_minutes(args.data_dir, args.cache)
     if args.features == "both":
-        print_comparison(compare_feature_sets(minutes, args.z_threshold,
-                                              args.contamination))
+        by_set = compare_feature_sets(minutes, args.z_threshold,
+                                      args.contamination)
+        print_comparison(by_set)
     else:
-        print_report(evaluate_minutes(minutes, args.z_threshold,
-                                      args.contamination, args.features))
+        results = evaluate_minutes(minutes, args.z_threshold,
+                                   args.contamination, args.features)
+        print_report(results)
+        by_set = {args.features: results}
+    if not args.no_equal_alarms:
+        print_equal_alarms(equal_alarm_comparison(by_set, args.alarm_budget))
 
 
 if __name__ == "__main__":
