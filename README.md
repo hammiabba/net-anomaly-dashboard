@@ -239,6 +239,20 @@ python -m realdata.evaluate --inspect-window "2017-07-06 15:05" "2017-07-06 15:4
     --source 192.168.10.8
 ```
 
+**In the dashboard.** Set "Data source" to CIC-IDS2017 in the sidebar. The
+data folder comes from `CICIDS_PATH` or the sidebar text box:
+
+```bash
+CICIDS_PATH=/path/to/TrafficLabelling streamlit run dashboard/app.py
+```
+
+Pick a day (Tuesday-Friday), detector and feature set. The chart shows each
+per-minute feature with flagged minutes in red and labeled attack minutes
+shaded by type. On Thursday the suspect window is outlined in orange. Above
+the chart are precision, recall, F1 and false alarms for that day, and below
+it recall per attack type. The first load takes about a minute; after that,
+switching settings is instant.
+
 ## Key design decisions
 
 1. **Measure, then pick the detector.** The first version picked Isolation
