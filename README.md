@@ -231,7 +231,12 @@ labeled BENIGN**; only 14 are labeled Infiltration. This looks like the second
 stage of the infiltration attack (the compromised machine scanning the
 network), left unlabeled. 22 minutes in the window count as benign, and most
 detectors raise 17-19 of their "false alarms" there, so their real precision
-is somewhat better than the tables show.
+is somewhat better than the tables show. To reproduce the flow-level check:
+
+```bash
+python -m realdata.evaluate --inspect-window "2017-07-06 15:05" "2017-07-06 15:40" \
+    --source 192.168.10.8
+```
 
 ## Key design decisions
 
