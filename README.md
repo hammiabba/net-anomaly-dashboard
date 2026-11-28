@@ -149,8 +149,12 @@ Synthetic data only goes so far, so I ran the same detectors on CIC-IDS2017
 (the labeled flow CSVs; the data is not in the repo).
 
 ```bash
-python -m realdata.evaluate --data-dir ~/data/cicids2017 --cache /tmp/cicids_minutes.pkl
+export CICIDS_PATH=/path/to/TrafficLabelling   # folder with the CSVs
+python -m realdata.evaluate --cache /tmp/cicids_minutes.pkl
 ```
+
+`--data-dir` overrides `CICIDS_PATH`. The older name `CICIDS_DIR` still works
+as a fallback; without either, the default is `~/data/cicids2017`.
 
 **Setup.** Flows are grouped into 1-minute rows. Train on Monday (all benign,
 487 minutes), test on Tuesday-Friday (1,967 minutes, 520 with an attack). A
@@ -240,7 +244,8 @@ python -m realdata.evaluate --inspect-window "2017-07-06 15:05" "2017-07-06 15:4
 ```
 
 **In the dashboard.** Set "Data source" to CIC-IDS2017 in the sidebar. The
-data folder comes from `CICIDS_PATH` or the sidebar text box:
+data folder comes from the sidebar text box, else `CICIDS_PATH` (or
+`CICIDS_DIR`):
 
 ```bash
 CICIDS_PATH=/path/to/TrafficLabelling streamlit run dashboard/app.py
