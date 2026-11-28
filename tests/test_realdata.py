@@ -5,10 +5,13 @@ import pandas as pd
 import pytest
 
 from realdata.cicids import (
-    FEATURE_COLUMNS, aggregate_minutes, clean_label, load_all, load_file,
-    parse_timestamps,
+    ALL_FEATURE_COLUMNS, FEATURE_COLUMNS, SOURCE_FEATURE_COLUMNS,
+    aggregate_minutes, clean_label, is_failed_or_short, load_all, load_file,
+    log_scale, parse_timestamps,
 )
-from realdata.evaluate import evaluate_minutes
+from realdata.evaluate import (
+    compare_feature_sets, evaluate_minutes, load_minutes, select_features,
+)
 
 # Same quirks as the real files: leading spaces in names, a duplicated-ish
 # extra column we don't use, 12-hour clock without AM/PM, Infinity / NaN
@@ -126,3 +129,131 @@ def test_evaluate_minutes_on_synthetic_minutes():
     bad.loc[bad["day"] == "Monday", "is_attack"] = 1
     with pytest.raises(ValueError):
         evaluate_minutes(bad)
+
+
+def _flows(rows):
+    """rows: (time, src, dst_ip, dst_port, fwd_pkts, bwd_pkts, fwd_bytes, bwd_bytes, label)"""
+    cols = ["Timestamp", "Source IP", "Destination IP", "Destination Port",
+            "Total Fwd Packets", "Total Backward Packets",
+            "Total Length of Fwd Packets", "Total Length of Bwd Packets", "Label"]
+    df = pd.DataFrame(rows, columns=cols)
+    df["Timestamp"] = pd.to_datetime(df["Timestamp"])
+    df["Flow Duration"] = 1
+    df["SYN Flag Count"] = 0
+    return df
+
+
+def test_is_failed_or_short():
+    bytes_ = pd.Series([0, 0, 500, 500, 500])
+    packets = pd.Series([1, 10, 2, 3, 40])
+    assert is_failed_or_short(bytes_, packets).tolist() == [True, True, True, False, False]
+
+
+def test_source_features_pick_the_busiest_source():
+    rows = [
+        # minute 1: a scanner hits 4 ports on 2 hosts with short flows, plus
+        # one normal web flow from another machine
+        ("2017-07-06 10:00:01", "scan", "h1", 21, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 10:00:02", "scan", "h1", 22, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 10:00:03", "scan", "h2", 23, 1, 0, 0, 0, "BENIGN"),
+        ("2017-07-06 10:00:04", "scan", "h2", 25, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 10:00:05", "web", "srv", 443, 10, 10, 900, 9000, "BENIGN"),
+        # minute 2: two quiet sources; one has more flows, the other more
+        # destination IPs, so the maxes come from different sources
+        ("2017-07-06 10:01:00", "a", "srv", 80, 5, 5, 100, 100, "BENIGN"),
+        ("2017-07-06 10:01:10", "a", "srv", 80, 5, 5, 100, 100, "BENIGN"),
+        ("2017-07-06 10:01:20", "a", "srv", 80, 5, 5, 100, 100, "BENIGN"),
+        ("2017-07-06 10:01:30", "b", "x1", 80, 5, 5, 100, 100, "BENIGN"),
+        ("2017-07-06 10:01:40", "b", "x2", 80, 5, 5, 0, 0, "BENIGN"),
+    ]
+    m = aggregate_minutes(_flows(rows))
+    assert set(SOURCE_FEATURE_COLUMNS) <= set(m.columns)
+    first, second = m.iloc[0], m.iloc[1]
+    assert first["max_src_flow_count"] == 4
+    assert first["max_src_unique_dst_ports"] == 4
+    assert first["max_src_unique_dst_ips"] == 2
+    assert first["max_src_failed_flows"] == 4
+    # the minute totals see 5 flows from 2 sources: nothing stands out there
+    assert first["flow_count"] == 5 and first["unique_src_ips"] == 2
+
+    assert second["max_src_flow_count"] == 3       # from a
+    assert second["max_src_unique_dst_ips"] == 2   # from b
+    assert second["max_src_unique_dst_ports"] == 1
+    assert second["max_src_failed_flows"] == 1     # b's empty flow
+    assert m[SOURCE_FEATURE_COLUMNS].dtypes.eq(float).all()
+
+
+def test_source_features_on_fake_csv(fake_csv):
+    m = aggregate_minutes(load_all(fake_csv.parent, verbose=False))
+    first = m.iloc[0]
+    # 1.1.1.2 has two flows (ports 443 and 22), both to 10.0.0.1
+    assert first["max_src_flow_count"] == 2
+    assert first["max_src_unique_dst_ports"] == 2
+    assert first["max_src_unique_dst_ips"] == 1
+    # 1.1.1.2: 443 flow has 2 packets, 22 flow has 1 packet -> both short
+    assert first["max_src_failed_flows"] == 2
+
+
+def test_log_scale_only_touches_byte_packet_columns():
+    X = pd.DataFrame({"total_bytes": [0.0, np.e - 1, 1e9],
+                      "total_packets": [9.0, 99.0, 0.0],
+                      "flow_count": [5.0, 6.0, 7.0]})
+    out = log_scale(X)
+    assert out["total_bytes"].tolist() == pytest.approx([0.0, 1.0, np.log1p(1e9)])
+    assert out["total_packets"].tolist() == pytest.approx(np.log1p([9, 99, 0]))
+    assert out["flow_count"].tolist() == [5.0, 6.0, 7.0]
+    assert X["total_bytes"].iloc[2] == 1e9  # input not modified
+    assert list(log_scale(X[["flow_count"]]).columns) == ["flow_count"]
+
+
+def test_select_features():
+    m = pd.DataFrame({c: [10.0] for c in ALL_FEATURE_COLUMNS})
+    m["attack_type"] = "BENIGN"
+    old, new = select_features(m, "old"), select_features(m, "new")
+    assert list(old.columns) == FEATURE_COLUMNS
+    assert list(new.columns) == ALL_FEATURE_COLUMNS
+    assert old["total_bytes"].iloc[0] == 10.0
+    assert new["total_bytes"].iloc[0] == pytest.approx(np.log1p(10.0))
+    with pytest.raises(ValueError):
+        select_features(m, "nope")
+
+
+def _minutes_with_quiet_attack(seed=0):
+    """Minute totals stay normal during the attack; only the busiest source
+    changes, like one machine quietly trying many ports."""
+    rng = np.random.default_rng(seed)
+    idx = (list(pd.date_range("2017-07-03 09:00", periods=300, freq="min"))
+           + list(pd.date_range("2017-07-04 09:00", periods=150, freq="min")))
+    n = len(idx)
+    m = pd.DataFrame(index=pd.DatetimeIndex(idx, name="minute"))
+    for c in FEATURE_COLUMNS:
+        m[c] = rng.normal(1000, 50, n)
+    for c in SOURCE_FEATURE_COLUMNS:
+        m[c] = rng.normal(20, 2, n)
+    m["day"] = m.index.day_name()
+    m["attack_type"] = "BENIGN"
+    attack = np.zeros(n, bool)
+    attack[-20:] = True
+    m.loc[attack, "max_src_unique_dst_ports"] = 200.0
+    m.loc[attack, "max_src_failed_flows"] = 150.0
+    m.loc[attack, "attack_type"] = "SSH-Patator"
+    m["is_attack"] = attack.astype(int)
+    return m
+
+
+def test_new_features_catch_quiet_attack_old_ones_miss():
+    by_set = compare_feature_sets(_minutes_with_quiet_attack())
+    assert set(by_set) == {"old", "new"}
+    for det in ("zscore_raw", "zscore_robust"):
+        assert by_set["old"][det]["recall_by_type"]["SSH-Patator"] <= 0.1
+        assert by_set["new"][det]["recall_by_type"]["SSH-Patator"] == 1.0
+    assert by_set["new"]["_meta"]["feature_set"] == "new"
+
+
+def test_load_minutes_rebuilds_stale_cache(fake_csv, tmp_path):
+    cache = tmp_path / "minutes.pkl"
+    stale = aggregate_minutes(load_all(fake_csv.parent, verbose=False))
+    stale.drop(columns=SOURCE_FEATURE_COLUMNS).to_pickle(cache)
+    m = load_minutes(fake_csv.parent, cache=cache, verbose=False)
+    assert set(ALL_FEATURE_COLUMNS) <= set(m.columns)
+    assert set(ALL_FEATURE_COLUMNS) <= set(pd.read_pickle(cache).columns)
