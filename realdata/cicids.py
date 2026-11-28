@@ -17,6 +17,7 @@ The data itself is never copied into the repo; pass the folder that holds it.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -24,6 +25,11 @@ import numpy as np
 import pandas as pd
 
 BENIGN = "BENIGN"
+
+# Where to find the CSVs. CICIDS_PATH is the name to use; CICIDS_DIR is the
+# older name and still works as a fallback.
+ENV_VAR = "CICIDS_PATH"
+FALLBACK_ENV_VAR = "CICIDS_DIR"
 CAPTURE_START_HOUR = 8  # hours < 8 on the 12-hour clock are really p.m.
 
 # Columns we need from the raw files, after stripping spaces.
@@ -62,6 +68,17 @@ SHORT_FLOW_MAX_PACKETS = 2
 # are huge. Detectors that use the mean/std (or scale features before an
 # Isolation Forest) let those few minutes dominate, so we use log1p first.
 LOG_SCALED_COLUMNS = ("total_bytes", "total_packets")
+
+
+def data_dir_from_env(env=None) -> tuple[str, str] | None:
+    """``(variable name, folder)`` from ``$CICIDS_PATH``, else ``$CICIDS_DIR``,
+    else None. Blank values are ignored."""
+    env = os.environ if env is None else env
+    for name in (ENV_VAR, FALLBACK_ENV_VAR):
+        value = (env.get(name) or "").strip()
+        if value:
+            return name, value
+    return None
 
 
 def clean_label(label: str) -> str:

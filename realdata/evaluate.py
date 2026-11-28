@@ -13,6 +13,7 @@ Two feature sets are compared side by side:
 
 Example:
     python -m realdata.evaluate --data-dir ~/data/cicids2017
+    CICIDS_PATH=/path/to/csvs python -m realdata.evaluate         # same, via env
     python -m realdata.evaluate --features new                    # one set only
     python -m realdata.evaluate --alarm-budget 100                # equal-alarm check
     python -m realdata.evaluate --inspect-window "2017-07-06 15:05" "2017-07-06 15:40" \
@@ -36,7 +37,6 @@ are likely real detections. ``--suspect-window START END`` checks another.
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 
 import numpy as np
@@ -46,12 +46,19 @@ from sklearn.metrics import precision_recall_fscore_support
 from detector.detectors import IsolationForestDetector, ZScoreDetector
 
 from .cicids import (
-    ALL_FEATURE_COLUMNS, BENIGN, FEATURE_COLUMNS, aggregate_minutes, load_all,
-    log_scale,
+    ALL_FEATURE_COLUMNS, BENIGN, FEATURE_COLUMNS, aggregate_minutes,
+    data_dir_from_env, load_all, log_scale,
 )
 from .window import inspect_window, print_window
 
-DEFAULT_DATA_DIR = os.environ.get("CICIDS_DIR", "~/data/cicids2017")
+FALLBACK_DATA_DIR = "~/data/cicids2017"
+
+
+def default_data_dir(env=None) -> str:
+    """``$CICIDS_PATH``, else ``$CICIDS_DIR``, else ~/data/cicids2017."""
+    found = data_dir_from_env(env)
+    return found[1] if found else FALLBACK_DATA_DIR
+
 TRAIN_DAY = "Monday"
 CONTAMINATIONS = (0.01, 0.05, 0.10)
 
@@ -328,9 +335,10 @@ def load_minutes(data_dir: str | Path, cache: str | Path | None = None,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR,
-                        help="folder with the CIC-IDS2017 CSVs "
-                             "(default: $CICIDS_DIR or ~/data/cicids2017)")
+    parser.add_argument("--data-dir", default=default_data_dir(),
+                        help="folder with the CIC-IDS2017 CSVs (default: "
+                             "$CICIDS_PATH, else $CICIDS_DIR, else "
+                             f"{FALLBACK_DATA_DIR})")
     parser.add_argument("--cache", default=None,
                         help="optional pickle path for the per-minute table "
                              "(keep it outside the repo)")
