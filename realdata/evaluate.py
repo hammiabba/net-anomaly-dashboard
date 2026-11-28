@@ -25,6 +25,11 @@ detector's threshold until it raises the same number of false alarms (by
 default, as many as robust Z on the old features) and compares recall
 there. The threshold is chosen using the test labels, so this is a way to
 compare feature sets fairly, not a setting you could deploy.
+
+Suspect window: Thursday 15:05-15:40 holds a port scan by 192.168.10.8 whose
+flows are almost all labeled BENIGN (see ``--inspect-window``). The report
+counts how many of each detector's false alarms fall in that window; those
+are likely real detections. ``--suspect-window START END`` checks another.
     python -m realdata.evaluate --cache /tmp/cicids_minutes.pkl   # faster reruns
 """
 
@@ -100,6 +105,7 @@ def evaluate_minutes(minutes: pd.DataFrame, z_threshold: float = 3.0,
             y, pred, average="binary", zero_division=0)
         results[name] = {
             "scores": det.score(X_test),
+            "pred": pred,
             "precision": float(p), "recall": float(r), "f1": float(f1),
             "false_alarms": int(((pred == 1) & (y == 0)).sum()),
             "flagged": int(pred.sum()),
@@ -114,8 +120,45 @@ def evaluate_minutes(minutes: pd.DataFrame, z_threshold: float = 3.0,
         "minutes_by_type": test["attack_type"].value_counts().to_dict(),
         "feature_set": feature_set,
         "y": y, "attack_type": test["attack_type"].to_numpy(),
+        "index": test.index,
     }
     return results
+
+
+# Port scan by 192.168.10.8, labeled BENIGN in the dataset (minutes, inclusive).
+SUSPECT_WINDOW = ("2017-07-06 15:05", "2017-07-06 15:40")
+
+
+def alarms_in_window(by_set: dict, start=SUSPECT_WINDOW[0],
+                     end=SUSPECT_WINDOW[1]) -> dict:
+    """Benign test minutes in ``[start, end]`` (whole minutes, inclusive) and,
+    per feature set and detector, how many of its false alarms fall there."""
+    start = pd.Timestamp(start).floor("min")
+    end = pd.Timestamp(end).floor("min")
+    out = {"_start": start, "_end": end}
+    for fs, results in by_set.items():
+        meta = results["_meta"]
+        idx, y = meta["index"], meta["y"]
+        inside = np.asarray((idx >= start) & (idx <= end))
+        out["_benign_minutes"] = int((inside & (y == 0)).sum())
+        out[fs] = {
+            name: int(((r["pred"] == 1) & (y == 0) & inside).sum())
+            for name, r in results.items() if name != "_meta"
+        }
+    return out
+
+
+def print_alarms_in_window(win: dict) -> None:
+    sets = [k for k in win if not k.startswith("_")]
+    names = list(win[sets[0]])
+    print(f"\nsuspect window {win['_start']:%a %H:%M} -> {win['_end']:%H:%M}: "
+          f"{win['_benign_minutes']} minutes labeled benign")
+    print("false alarms that fall in it (likely real detections):")
+    header = f"{'detector':<16}" + "".join(f"{fs:>8}" for fs in sets)
+    print(header)
+    print("-" * len(header))
+    for n in names:
+        print(f"{n:<16}" + "".join(f"{win[fs][n]:>8d}" for fs in sets))
 
 
 BASELINE = ("old", "zscore_robust")  # default alarm budget comes from here
@@ -304,6 +347,10 @@ def main() -> None:
                              "robust Z on the old features)")
     parser.add_argument("--no-equal-alarms", action="store_true",
                         help="skip the equal-false-alarm check")
+    parser.add_argument("--suspect-window", nargs=2, metavar=("START", "END"),
+                        default=list(SUSPECT_WINDOW),
+                        help="count false alarms inside this window (default: "
+                             "the Thursday 15:05-15:40 port scan)")
     parser.add_argument("--inspect-window", nargs=2, metavar=("START", "END"),
                         help="instead of evaluating, summarize one source's "
                              "flows in this window (minutes, inclusive)")
@@ -327,6 +374,7 @@ def main() -> None:
                                    args.contamination, args.features)
         print_report(results)
         by_set = {args.features: results}
+    print_alarms_in_window(alarms_in_window(by_set, *args.suspect_window))
     if not args.no_equal_alarms:
         print_equal_alarms(equal_alarm_comparison(by_set, args.alarm_budget))
 
