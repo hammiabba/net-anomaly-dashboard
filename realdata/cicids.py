@@ -1,4 +1,4 @@
-"""Load CIC-IDS2017 GeneratedLabelledFlows CSVs.
+"""Load CIC-IDS2017 GeneratedLabelledFlows CSVs and aggregate them per minute.
 
 The raw files have several known quirks, all handled here:
 
@@ -39,6 +39,11 @@ NUMERIC_COLUMNS = (
     "Total Backward Packets", "Total Length of Fwd Packets",
     "Total Length of Bwd Packets", "SYN Flag Count",
 )
+
+FEATURE_COLUMNS = [
+    "flow_count", "total_bytes", "total_packets", "unique_src_ips",
+    "unique_dst_ports", "mean_flow_duration", "syn_flag_count",
+]
 
 
 def clean_label(label: str) -> str:
@@ -132,3 +137,34 @@ def load_all(data_dir: str | Path, verbose: bool = True) -> pd.DataFrame:
         frames.append(df)
     return pd.concat(frames, ignore_index=True)
 
+
+def aggregate_minutes(flows: pd.DataFrame) -> pd.DataFrame:
+    """One row per minute: traffic features, ``is_attack`` (any non-BENIGN
+    flow) and ``attack_type`` (most common non-BENIGN label, or BENIGN)."""
+    df = flows.assign(
+        minute=flows["Timestamp"].dt.floor("min"),
+        bytes=flows["Total Length of Fwd Packets"] + flows["Total Length of Bwd Packets"],
+        packets=flows["Total Fwd Packets"] + flows["Total Backward Packets"],
+    )
+    g = df.groupby("minute")
+    out = pd.DataFrame({
+        "flow_count": g.size(),
+        "total_bytes": g["bytes"].sum(),
+        "total_packets": g["packets"].sum(),
+        "unique_src_ips": g["Source IP"].nunique(),
+        "unique_dst_ports": g["Destination Port"].nunique(),
+        "mean_flow_duration": g["Flow Duration"].mean(),
+        "syn_flag_count": g["SYN Flag Count"].sum(),
+    }).astype(float)
+
+    attacks = df[df["Label"] != BENIGN]
+    main_type = (
+        attacks.groupby(["minute", "Label"]).size()
+        .sort_values(ascending=False).reset_index()
+        .drop_duplicates("minute").set_index("minute")["Label"]
+    )
+    out["attack_type"] = main_type.reindex(out.index).fillna(BENIGN)
+    out["is_attack"] = (out["attack_type"] != BENIGN).astype(int)
+    out["day"] = out.index.day_name()
+    out.index.name = "minute"
+    return out
