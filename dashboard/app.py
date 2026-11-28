@@ -9,6 +9,9 @@ Features:
 - Plotly time-series charts with detected anomalies highlighted.
 - Alert table of the most recent anomalies + summary metric cards.
 - "Live stream" simulation that replays the series as if it were arriving now.
+- "Data source" switch: the synthetic telemetry above, or real CIC-IDS2017
+  traffic (see dashboard/cicids_view.py; data folder from the sidebar or
+  $CICIDS_PATH).
 """
 
 from __future__ import annotations
@@ -35,6 +38,16 @@ from telemetry.generator import FEATURE_COLUMNS, LABEL_COLUMN, generate_telemetr
 
 st.set_page_config(page_title="Net Anomaly Dashboard", layout="wide")
 st.title("Network Anomaly Detection Dashboard")
+
+# ------------------------------------------------------------ data source ---
+with st.sidebar:
+    data_source = st.radio("Data source", ["Synthetic", "CIC-IDS2017"],
+                           horizontal=True)
+if data_source == "CIC-IDS2017":
+    from dashboard.cicids_view import render as render_cicids
+
+    render_cicids()
+    st.stop()
 
 # ---------------------------------------------------------------- sidebar ---
 with st.sidebar:
