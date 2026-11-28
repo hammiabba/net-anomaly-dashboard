@@ -90,7 +90,8 @@ def test_aggregate_minutes(fake_csv):
 def test_attack_type_is_most_common_attack_label():
     flows = pd.DataFrame({
         "Timestamp": pd.to_datetime(["2017-07-05 10:00:05"] * 4),
-        "Source IP": ["a", "b", "c", "d"], "Destination Port": [1, 2, 3, 4],
+        "Source IP": ["a", "b", "c", "d"], "Destination IP": ["z"] * 4,
+        "Destination Port": [1, 2, 3, 4],
         "Flow Duration": [1, 1, 1, 1], "Total Fwd Packets": [1] * 4,
         "Total Backward Packets": [0] * 4, "Total Length of Fwd Packets": [1] * 4,
         "Total Length of Bwd Packets": [0] * 4, "SYN Flag Count": [0] * 4,

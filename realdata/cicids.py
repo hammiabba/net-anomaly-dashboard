@@ -28,7 +28,7 @@ CAPTURE_START_HOUR = 8  # hours < 8 on the 12-hour clock are really p.m.
 
 # Columns we need from the raw files, after stripping spaces.
 COLUMNS = (
-    "Source IP", "Destination Port", "Timestamp", "Flow Duration",
+    "Source IP", "Destination IP", "Destination Port", "Timestamp", "Flow Duration",
     "Total Fwd Packets", "Total Backward Packets",
     "Total Length of Fwd Packets", "Total Length of Bwd Packets",
     "Flow Bytes/s", "Flow Packets/s", "SYN Flag Count", "Label",
@@ -40,10 +40,23 @@ NUMERIC_COLUMNS = (
     "Total Length of Bwd Packets", "SYN Flag Count",
 )
 
+# Minute totals (the original feature set).
 FEATURE_COLUMNS = [
     "flow_count", "total_bytes", "total_packets", "unique_src_ips",
     "unique_dst_ports", "mean_flow_duration", "syn_flag_count",
 ]
+# Busiest single source in the minute: for each feature, the max over source
+# IPs. One noisy machine stands out here even when minute totals look normal.
+SOURCE_FEATURE_COLUMNS = [
+    "max_src_flow_count", "max_src_unique_dst_ports", "max_src_unique_dst_ips",
+    "max_src_failed_flows",
+]
+ALL_FEATURE_COLUMNS = FEATURE_COLUMNS + SOURCE_FEATURE_COLUMNS
+
+# A flow counts as failed/short if it carried no payload in either direction
+# or had at most this many packets: rejected or unanswered connections, port
+# probes, and quick failed logins all look like this.
+SHORT_FLOW_MAX_PACKETS = 2
 
 
 def clean_label(label: str) -> str:
@@ -138,9 +151,19 @@ def load_all(data_dir: str | Path, verbose: bool = True) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def is_failed_or_short(bytes_: pd.Series, packets: pd.Series) -> pd.Series:
+    """True for flows with no payload at all or very few packets."""
+    return (bytes_ == 0) | (packets <= SHORT_FLOW_MAX_PACKETS)
+
+
 def aggregate_minutes(flows: pd.DataFrame) -> pd.DataFrame:
     """One row per minute: traffic features, ``is_attack`` (any non-BENIGN
-    flow) and ``attack_type`` (most common non-BENIGN label, or BENIGN)."""
+    flow) and ``attack_type`` (most common non-BENIGN label, or BENIGN).
+
+    Besides minute totals (``FEATURE_COLUMNS``) each row has per-source
+    features (``SOURCE_FEATURE_COLUMNS``): group the minute's flows by source
+    IP and take the max over sources. Each max is taken separately, so they
+    can come from different sources."""
     df = flows.assign(
         minute=flows["Timestamp"].dt.floor("min"),
         bytes=flows["Total Length of Fwd Packets"] + flows["Total Length of Bwd Packets"],
@@ -155,7 +178,16 @@ def aggregate_minutes(flows: pd.DataFrame) -> pd.DataFrame:
         "unique_dst_ports": g["Destination Port"].nunique(),
         "mean_flow_duration": g["Flow Duration"].mean(),
         "syn_flag_count": g["SYN Flag Count"].sum(),
-    }).astype(float)
+    })
+
+    df["failed"] = is_failed_or_short(df["bytes"], df["packets"])
+    per_src = df.groupby(["minute", "Source IP"]).agg(
+        max_src_flow_count=("failed", "size"),
+        max_src_unique_dst_ports=("Destination Port", "nunique"),
+        max_src_unique_dst_ips=("Destination IP", "nunique"),
+        max_src_failed_flows=("failed", "sum"),
+    )
+    out = out.join(per_src.groupby(level="minute").max()).astype(float)
 
     attacks = df[df["Label"] != BENIGN]
     main_type = (
