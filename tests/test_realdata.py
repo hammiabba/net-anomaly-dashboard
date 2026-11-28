@@ -13,6 +13,7 @@ from realdata.evaluate import (
     compare_feature_sets, equal_alarm_comparison, evaluate_minutes,
     flag_with_alarm_budget, load_minutes, select_features,
 )
+from realdata.window import inspect_window
 
 # Same quirks as the real files: leading spaces in names, a duplicated-ish
 # extra column we don't use, 12-hour clock without AM/PM, Infinity / NaN
@@ -292,3 +293,46 @@ def test_equal_alarm_comparison():
     only_new = {"new": by_set["new"]}
     assert (equal_alarm_comparison(only_new)["_budget"]
             == by_set["new"]["zscore_robust"]["false_alarms"])
+
+
+def _scan_flows():
+    rows = [
+        # scanner: 3 ports on 2 hosts at 15:05, 2 more at 15:06; one labeled
+        ("2017-07-06 15:05:01", "scan", "h1", 21, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 15:05:02", "scan", "h1", 22, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 15:05:03", "scan", "h2", 23, 1, 1, 0, 0, "Infiltration"),
+        ("2017-07-06 15:06:59", "scan", "h2", 25, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 15:06:30", "scan", "h2", 80, 5, 5, 100, 900, "BENIGN"),
+        # another machine, one port only
+        ("2017-07-06 15:05:10", "web", "srv", 443, 10, 10, 900, 9000, "BENIGN"),
+        # outside the window
+        ("2017-07-06 15:07:00", "scan", "h3", 99, 1, 1, 0, 0, "BENIGN"),
+        ("2017-07-06 15:04:59", "scan", "h3", 98, 1, 1, 0, 0, "BENIGN"),
+    ]
+    return _flows(rows)
+
+
+def test_inspect_window_summarizes_one_source():
+    info = inspect_window(_scan_flows(), "2017-07-06 15:05", "2017-07-06 15:06",
+                          source="scan")
+    assert info["window_flows"] == 6 and info["source_flows"] == 5  # end inclusive
+    assert info["labels"] == {"BENIGN": 4, "Infiltration": 1}
+    assert info["benign_share"] == pytest.approx(0.8)
+    assert info["unique_dst_ports"] == 5 and info["unique_dst_ips"] == 2
+    assert info["failed_short_share"] == pytest.approx(0.8)
+    pm = info["per_minute"]
+    assert pm["flows"].tolist() == [3, 2]
+    assert pm["unique_dst_ports"].tolist() == [3, 2]
+    assert pm["benign"].tolist() == [2, 2]
+    assert info["median_ports_per_minute"] == 2.5
+
+
+def test_inspect_window_picks_busiest_source_and_validates():
+    flows = _scan_flows()
+    assert inspect_window(flows, "2017-07-06 15:05", "2017-07-06 15:06")["source"] == "scan"
+    with pytest.raises(ValueError):
+        inspect_window(flows, "2017-07-06 15:06", "2017-07-06 15:05")
+    with pytest.raises(ValueError):
+        inspect_window(flows, "2017-07-06 09:00", "2017-07-06 09:10")
+    with pytest.raises(ValueError):
+        inspect_window(flows, "2017-07-06 15:05", "2017-07-06 15:06", source="nobody")
