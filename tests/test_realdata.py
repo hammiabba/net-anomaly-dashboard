@@ -6,11 +6,11 @@ import pytest
 
 from realdata.cicids import (
     ALL_FEATURE_COLUMNS, FEATURE_COLUMNS, SOURCE_FEATURE_COLUMNS,
-    aggregate_minutes, clean_label, is_failed_or_short, load_all, load_file,
-    log_scale, parse_timestamps,
+    aggregate_minutes, clean_label, data_dir_from_env, is_failed_or_short,
+    load_all, load_file, log_scale, parse_timestamps,
 )
 from realdata.evaluate import (
-    alarms_in_window, compare_feature_sets, equal_alarm_comparison, evaluate_minutes,
+    FALLBACK_DATA_DIR, alarms_in_window, compare_feature_sets, default_data_dir, equal_alarm_comparison, evaluate_minutes,
     flag_with_alarm_budget, load_minutes, select_features,
 )
 from realdata.window import inspect_window
@@ -354,3 +354,17 @@ def test_alarms_in_window():
     empty = alarms_in_window(by_set, "2017-07-03 09:00", "2017-07-03 09:30")
     assert empty["_benign_minutes"] == 0
     assert all(v == 0 for v in empty["old"].values())
+
+
+def test_data_dir_from_env_prefers_cicids_path():
+    assert data_dir_from_env({"CICIDS_PATH": "/a", "CICIDS_DIR": "/b"}) == ("CICIDS_PATH", "/a")
+    assert data_dir_from_env({"CICIDS_DIR": "/b"}) == ("CICIDS_DIR", "/b")
+    assert data_dir_from_env({"CICIDS_PATH": "  ", "CICIDS_DIR": "/b"}) == ("CICIDS_DIR", "/b")
+    assert data_dir_from_env({"CICIDS_PATH": " /a "}) == ("CICIDS_PATH", "/a")
+    assert data_dir_from_env({}) is None
+
+
+def test_evaluate_default_data_dir():
+    assert default_data_dir({"CICIDS_PATH": "/a", "CICIDS_DIR": "/b"}) == "/a"
+    assert default_data_dir({"CICIDS_DIR": "/b"}) == "/b"
+    assert default_data_dir({}) == FALLBACK_DATA_DIR

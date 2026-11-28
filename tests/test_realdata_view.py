@@ -51,6 +51,11 @@ def test_resolve_data_dir_prefers_override_then_env():
     assert view.resolve_data_dir(None, {}) is None
     assert view.resolve_data_dir("", {view.ENV_VAR: " "}) is None
     assert view.resolve_data_dir("~/x", {}) == Path("~/x").expanduser()
+    # older variable name still works, but CICIDS_PATH wins
+    assert view.resolve_data_dir("", {"CICIDS_DIR": "/old"}) == Path("/old")
+    both = {"CICIDS_PATH": "/new", "CICIDS_DIR": "/old"}
+    assert view.resolve_data_dir("", both) == Path("/new")
+    assert view.resolve_data_dir("/typed", both) == Path("/typed")
 
 
 def test_missing_data_message_explains_download():

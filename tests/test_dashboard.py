@@ -20,11 +20,12 @@ HEADER = (
 )
 
 
-def _app(monkeypatch, cicids_path=None):
-    if cicids_path is None:
-        monkeypatch.delenv("CICIDS_PATH", raising=False)
-    else:
-        monkeypatch.setenv("CICIDS_PATH", str(cicids_path))
+def _app(monkeypatch, cicids_path=None, var="CICIDS_PATH"):
+    # clear both names so the machine's own settings can't leak in
+    monkeypatch.delenv("CICIDS_PATH", raising=False)
+    monkeypatch.delenv("CICIDS_DIR", raising=False)
+    if cicids_path is not None:
+        monkeypatch.setenv(var, str(cicids_path))
     at = AppTest.from_file(APP, default_timeout=TIMEOUT)
     at.run()
     assert not at.exception
@@ -135,6 +136,12 @@ def test_cicids_with_env_path(monkeypatch, fake_dir):
     assert list(table["attack type"]) == ["Web Attack - XSS"]
     assert table["recall"].iloc[0] == 1.0
     assert len(at.get("plotly_chart")) == 1
+
+
+def test_cicids_with_fallback_env_var(monkeypatch, fake_dir):
+    at = _cic(_app(monkeypatch, fake_dir, var="CICIDS_DIR"))
+    assert not at.error and len(at.metric) == 4
+    assert "Using $CICIDS_DIR" in [c.value for c in at.caption]
 
 
 def test_cicids_text_box_overrides_env(monkeypatch, fake_dir, tmp_path):
