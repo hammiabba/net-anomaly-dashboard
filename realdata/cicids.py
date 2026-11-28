@@ -58,6 +58,11 @@ ALL_FEATURE_COLUMNS = FEATURE_COLUMNS + SOURCE_FEATURE_COLUMNS
 # probes, and quick failed logins all look like this.
 SHORT_FLOW_MAX_PACKETS = 2
 
+# Byte and packet totals are heavily skewed: most minutes are small and a few
+# are huge. Detectors that use the mean/std (or scale features before an
+# Isolation Forest) let those few minutes dominate, so we use log1p first.
+LOG_SCALED_COLUMNS = ("total_bytes", "total_packets")
+
 
 def clean_label(label: str) -> str:
     """Replace non-ASCII junk with '-' and tidy spaces."""
@@ -154,6 +159,16 @@ def load_all(data_dir: str | Path, verbose: bool = True) -> pd.DataFrame:
 def is_failed_or_short(bytes_: pd.Series, packets: pd.Series) -> pd.Series:
     """True for flows with no payload at all or very few packets."""
     return (bytes_ == 0) | (packets <= SHORT_FLOW_MAX_PACKETS)
+
+
+def log_scale(X: pd.DataFrame, columns=LOG_SCALED_COLUMNS) -> pd.DataFrame:
+    """Return a copy of ``X`` with ``log1p`` applied to the given columns
+    (those that are present). Other columns are unchanged."""
+    X = X.copy()
+    for col in columns:
+        if col in X.columns:
+            X[col] = np.log1p(X[col].clip(lower=0))
+    return X
 
 
 def aggregate_minutes(flows: pd.DataFrame) -> pd.DataFrame:
