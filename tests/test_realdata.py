@@ -10,7 +10,7 @@ from realdata.cicids import (
     log_scale, parse_timestamps,
 )
 from realdata.evaluate import (
-    compare_feature_sets, equal_alarm_comparison, evaluate_minutes,
+    alarms_in_window, compare_feature_sets, equal_alarm_comparison, evaluate_minutes,
     flag_with_alarm_budget, load_minutes, select_features,
 )
 from realdata.window import inspect_window
@@ -336,3 +336,21 @@ def test_inspect_window_picks_busiest_source_and_validates():
         inspect_window(flows, "2017-07-06 09:00", "2017-07-06 09:10")
     with pytest.raises(ValueError):
         inspect_window(flows, "2017-07-06 15:05", "2017-07-06 15:06", source="nobody")
+
+
+def test_alarms_in_window():
+    m = _minutes_with_quiet_attack()
+    # make 5 benign Tuesday minutes look like a burst every detector flags
+    burst = pd.date_range("2017-07-04 10:00", periods=5, freq="min")
+    m.loc[burst, FEATURE_COLUMNS] *= 10
+    by_set = compare_feature_sets(m)
+    win = alarms_in_window(by_set, "2017-07-04 09:58", "2017-07-04 10:04")
+    assert win["_benign_minutes"] == 7  # 09:58-10:04 inclusive, all benign
+    for fs in ("old", "new"):
+        for name, n in win[fs].items():
+            assert n <= by_set[fs][name]["false_alarms"]
+        assert win[fs]["zscore_raw"] == 5 and win[fs]["zscore_robust"] == 5
+    # a window with no test minutes counts nothing
+    empty = alarms_in_window(by_set, "2017-07-03 09:00", "2017-07-03 09:30")
+    assert empty["_benign_minutes"] == 0
+    assert all(v == 0 for v in empty["old"].values())
