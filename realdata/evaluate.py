@@ -15,6 +15,8 @@ Example:
     python -m realdata.evaluate --data-dir ~/data/cicids2017
     python -m realdata.evaluate --features new                    # one set only
     python -m realdata.evaluate --alarm-budget 100                # equal-alarm check
+    python -m realdata.evaluate --inspect-window "2017-07-06 15:05" "2017-07-06 15:40" \
+        --source 192.168.10.8                                     # one source, flow level
 
 Equal-false-alarm check: a detector that flags more minutes catches more
 attacks but also raises more false alarms, so comparing recall at each
@@ -42,6 +44,7 @@ from .cicids import (
     ALL_FEATURE_COLUMNS, BENIGN, FEATURE_COLUMNS, aggregate_minutes, load_all,
     log_scale,
 )
+from .window import inspect_window, print_window
 
 DEFAULT_DATA_DIR = os.environ.get("CICIDS_DIR", "~/data/cicids2017")
 TRAIN_DAY = "Monday"
@@ -301,7 +304,18 @@ def main() -> None:
                              "robust Z on the old features)")
     parser.add_argument("--no-equal-alarms", action="store_true",
                         help="skip the equal-false-alarm check")
+    parser.add_argument("--inspect-window", nargs=2, metavar=("START", "END"),
+                        help="instead of evaluating, summarize one source's "
+                             "flows in this window (minutes, inclusive)")
+    parser.add_argument("--source", default=None,
+                        help="source IP for --inspect-window (default: the "
+                             "one with the most unique destination ports)")
     args = parser.parse_args()
+
+    if args.inspect_window:
+        flows = load_all(args.data_dir, verbose=False)
+        print_window(inspect_window(flows, *args.inspect_window, args.source))
+        return
 
     minutes = load_minutes(args.data_dir, args.cache)
     if args.features == "both":
