@@ -11,7 +11,7 @@ Features:
 - "Live stream" simulation that replays the series as if it were arriving now.
 - "Data source" switch: the synthetic telemetry above, or real CIC-IDS2017
   traffic (see dashboard/cicids_view.py; data folder from the sidebar or
-  $CICIDS_PATH).
+  $CICIDS_PATH, or the older $CICIDS_DIR).
 """
 
 from __future__ import annotations

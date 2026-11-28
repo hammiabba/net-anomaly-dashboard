@@ -11,7 +11,6 @@ Tuesday-Friday evaluation.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
@@ -22,10 +21,9 @@ from sklearn.metrics import precision_recall_fscore_support
 
 from detector.detectors import IsolationForestDetector, ZScoreDetector
 
-from .cicids import BENIGN
+from .cicids import BENIGN, ENV_VAR, FALLBACK_ENV_VAR, data_dir_from_env
 from .evaluate import FEATURE_SETS, SUSPECT_WINDOW, TRAIN_DAY, select_features
 
-ENV_VAR = "CICIDS_PATH"
 DATASET_URL = "https://www.unb.ca/cic/datasets/ids-2017.html"
 TEST_DAYS = ("Tuesday", "Wednesday", "Thursday", "Friday")
 DETECTORS = ("Raw Z-score", "Robust Z-score", "Isolation Forest")
@@ -63,12 +61,12 @@ SUSPECT_COLOR = "darkorange"
 
 def resolve_data_dir(override: str | None = None,
                      env: dict | None = None) -> Path | None:
-    """The sidebar text box wins; otherwise ``$CICIDS_PATH``; otherwise None."""
-    env = os.environ if env is None else env
-    for value in (override, env.get(ENV_VAR)):
-        if value and str(value).strip():
-            return Path(str(value).strip()).expanduser()
-    return None
+    """The sidebar text box wins; otherwise ``$CICIDS_PATH``, then
+    ``$CICIDS_DIR``; otherwise None."""
+    if override and str(override).strip():
+        return Path(str(override).strip()).expanduser()
+    found = data_dir_from_env(env)
+    return Path(found[1]).expanduser() if found else None
 
 
 def missing_data_message() -> str:
@@ -78,7 +76,8 @@ def missing_data_message() -> str:
         "(the flow CSVs with source IPs and timestamps).\n"
         "2. Unzip it and find the folder with the eight `*.pcap_ISCX.csv` files.\n"
         f"3. Set `{ENV_VAR}` to that folder before starting the dashboard, "
-        "or paste the path in the sidebar box.\n\n"
+        "or paste the path in the sidebar box. "
+        f"(`{FALLBACK_ENV_VAR}` also works.)\n\n"
         "The first load reads about 2.8 million flows and takes a little while; "
         "after that it is cached."
     )

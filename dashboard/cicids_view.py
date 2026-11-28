@@ -1,21 +1,22 @@
 """CIC-IDS2017 mode of the dashboard.
 
 Shown when "Data source" is set to CIC-IDS2017. The data folder comes from the
-sidebar text box, else ``$CICIDS_PATH``. The minute table and trained
-detectors are cached, so switching day, detector or feature set is fast after
-the first load.
+sidebar text box, else ``$CICIDS_PATH`` (or the older ``$CICIDS_DIR``). The
+minute table and trained detectors are cached, so switching day, detector or
+feature set is fast after the first load.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from realdata import view
-from realdata.cicids import aggregate_minutes, load_all
+from realdata.cicids import (
+    ENV_VAR, FALLBACK_ENV_VAR, aggregate_minutes, data_dir_from_env, load_all,
+)
 from realdata.evaluate import FEATURE_SETS, TRAIN_DAY
 
 
@@ -34,16 +35,16 @@ def _detector(data_dir: str, name: str, feature_set: str, contamination: float,
 def _sidebar():
     with st.sidebar:
         st.header("Data")
-        env_value = os.environ.get(view.ENV_VAR, "")
+        from_env = data_dir_from_env()  # (variable name, folder) or None
         override = st.text_input(
             "CIC-IDS2017 folder",
             value="",
-            placeholder=env_value or "folder with the *.pcap_ISCX.csv files",
-            help=f"Leave empty to use ${view.ENV_VAR}.",
+            placeholder=from_env[1] if from_env else "folder with the *.pcap_ISCX.csv files",
+            help=f"Leave empty to use ${ENV_VAR} (or ${FALLBACK_ENV_VAR}).",
         )
         data_dir = view.resolve_data_dir(override)
-        if data_dir is not None and not override.strip():
-            st.caption(f"Using ${view.ENV_VAR}")
+        if from_env and not override.strip():
+            st.caption(f"Using ${from_env[0]}")
 
         st.header("Detection")
         day = st.selectbox("Day", view.TEST_DAYS, index=2)
