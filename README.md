@@ -143,6 +143,96 @@ Both fixes are toggles in the dashboard sidebar ("Remove daily pattern",
 `--robust-z`). Defaults are unchanged, so the original numbers above still
 reproduce.
 
+## Real data (CIC-IDS2017)
+
+Synthetic data only goes so far, so I ran the same detectors on CIC-IDS2017
+(the labeled flow CSVs; the data is not in the repo).
+
+```bash
+python -m realdata.evaluate --data-dir ~/data/cicids2017 --cache /tmp/cicids_minutes.pkl
+```
+
+**Setup.** Flows are grouped into 1-minute rows. Train on Monday (all benign,
+487 minutes), test on Tuesday-Friday (1,967 minutes, 520 with an attack). A
+minute counts as an attack if any flow in it is labeled as one.
+
+- **Old features (7):** minute totals: flows, bytes, packets, unique source
+  IPs, unique destination ports, mean flow duration, SYN flags.
+- **New features (11):** the old ones plus the busiest single source in the
+  minute: its flow count, unique destination ports, unique destination IPs,
+  and failed/short flows (no payload, or at most 2 packets). Bytes and packets
+  are log-scaled. The idea: one noisy machine stands out even when the minute
+  totals don't move.
+
+**Results at each detector's default threshold** (alarms = benign minutes
+flagged):
+
+| detector      | F1 old | F1 new | recall old | recall new | alarms old | alarms new |
+|---------------|--------|--------|------------|------------|------------|------------|
+| raw Z         | 0.300  | 0.331  | 0.202      | 0.242      | 76         | 115        |
+| robust Z      | 0.357  | 0.431  | 0.277      | 0.435      | 143        | 303        |
+| IF (c=0.01)   | 0.148  | 0.246  | 0.081      | 0.152      | 6          | 44         |
+| IF (c=0.05)   | 0.280  | 0.322  | 0.185      | 0.229      | 70         | 101        |
+| IF (c=0.10)   | 0.369  | 0.361  | 0.294      | 0.290      | 156        | 166        |
+
+**Equal-false-alarm check.** The new features raise recall, but they also
+raise false alarms, so part of the gain is just flagging more. To separate
+the two, every detector's threshold is moved until it raises the same 143
+false alarms (robust Z on the old features). The threshold is picked with the
+test labels, so this is for comparing, not a setting you could deploy.
+
+| detector | recall old | recall new |
+|----------|------------|------------|
+| raw Z    | 0.263      | 0.269      |
+| robust Z | 0.283      | 0.296      |
+| IF       | 0.288      | 0.287      |
+
+(The three IF settings give the same row: contamination only sets the
+threshold, and this check sets the threshold itself.)
+
+At the same alarm budget the new features help only a little.
+
+**Robust Z recall per attack type** (share of that type's minutes flagged):
+
+| attack type         | minutes | default old | default new | equal alarms old | equal alarms new |
+|---------------------|---------|-------------|-------------|------------------|------------------|
+| Bot                 | 163     | 0.10        | 0.29        | 0.10             | 0.17             |
+| DDoS                | 21      | 0.95        | 1.00        | 0.95             | 1.00             |
+| DoS GoldenEye       | 8       | 0.38        | 0.75        | 0.38             | 0.50             |
+| DoS Hulk            | 21      | 0.90        | 0.86        | 0.90             | 0.86             |
+| DoS Slowhttptest    | 19      | 0.26        | 0.42        | 0.26             | 0.37             |
+| DoS slowloris       | 27      | 0.48        | 0.52        | 0.48             | 0.30             |
+| FTP-Patator         | 64      | 0.34        | 0.39        | 0.36             | 0.30             |
+| Heartbleed          | 11      | 0.55        | 0.45        | 0.55             | 0.45             |
+| Infiltration        | 28      | 0.64        | 0.71        | 0.64             | 0.68             |
+| PortScan            | 27      | 0.41        | 0.44        | 0.41             | 0.44             |
+| SSH-Patator         | 63      | 0.06        | 0.16        | 0.08             | 0.08             |
+| Web Brute Force     | 44      | 0.14        | 0.55        | 0.14             | 0.16             |
+| Web SQL Injection   | 3       | 0.00        | 0.00        | 0.00             | 0.00             |
+| Web XSS             | 21      | 0.05        | 0.76        | 0.05             | 0.10             |
+
+What I take from this:
+
+- The big jumps for web attacks (XSS 0.05 -> 0.76, Brute Force 0.14 -> 0.55)
+  mostly disappear at equal false alarms (0.10 and 0.16).
+- In those minutes the "busiest source" is the web server (192.168.10.50)
+  answering the attacker on many ports, not the attacker. CICFlowMeter
+  sometimes records a connection from the server's side. It is still a real
+  signal, just not the one I expected.
+- Log-scaling on its own made robust Z slightly worse (F1 0.357 -> 0.320 with
+  the old features): quiet minutes start to look unusual on the low side.
+- Bot and SSH-Patator stay mostly missed. At one-minute granularity they
+  don't stand out enough.
+
+**A labeling problem: Thursday 15:05-15:40.** In that window 192.168.10.8 runs
+a port scan: 59,047 flows, about 1,000 different destination ports every
+minute, 304 internal destination IPs. **59,033 of those flows (99.98%) are
+labeled BENIGN**; only 14 are labeled Infiltration. This looks like the second
+stage of the infiltration attack (the compromised machine scanning the
+network), left unlabeled. 22 minutes in the window count as benign, and most
+detectors raise 17-19 of their "false alarms" there, so their real precision
+is somewhat better than the tables show.
+
 ## Key design decisions
 
 1. **Measure, then pick the detector.** The first version picked Isolation
@@ -178,6 +268,8 @@ detector/       IsolationForestDetector + ZScoreDetector (train/predict/score,
 api/            FastAPI service: POST /detect (batch, validated), GET /health
 dashboard/      Streamlit app: Plotly charts, alert table, metric cards,
                 live-stream replay mode
+realdata/       CIC-IDS2017 loader, per-minute features (totals + busiest
+                source), evaluate.py old vs new feature comparison
 tests/          pytest: generator determinism, detector F1, API contract
 .github/        CI: install + pytest on 3.11/3.12, push and PR
 data/           Generated CSVs (gitignored)
