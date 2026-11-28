@@ -171,6 +171,29 @@ def attack_periods(rows: pd.DataFrame, gap: pd.Timedelta = MERGE_GAP) -> list[tu
     return [tuple(p) for p in periods]
 
 
+def _band(x0, x1, n_charts: int, **style) -> list[dict]:
+    """One full-height rectangle from x0 to x1 on each of the first
+    ``n_charts`` subplots. Built as plain dicts and set on the layout in one
+    go: Plotly's add_vrect(row="all") is very slow with hundreds of bands."""
+    out = []
+    for i in range(1, n_charts + 1):
+        n = "" if i == 1 else str(i)
+        out.append(dict(type="rect", x0=x0, x1=x1, xref=f"x{n}",
+                        y0=0, y1=1, yref=f"y{n} domain", **style))
+    return out
+
+
+def _label(fig: go.Figure, x, text: str, level: int, color: str,
+           xanchor: str = "left") -> None:
+    """Text above the top row of charts, at time ``x``, repeated over both
+    columns. ``level`` picks the height (1 = lowest)."""
+    for xref in ("x", "x2"):
+        fig.add_annotation(x=x, y=1.0, xref=xref, yref="paper", text=text,
+                           showarrow=False, xanchor=xanchor, yanchor="bottom",
+                           yshift=LABEL_ROW * level,
+                           font=dict(size=11, color=color))
+
+
 def day_figure(rows: pd.DataFrame, feature_set: str, day: str) -> go.Figure:
     """One small chart per feature: the raw per-minute values, detected
     minutes as red markers, true attack periods shaded by type, and on
@@ -195,20 +218,18 @@ def day_figure(rows: pd.DataFrame, feature_set: str, day: str) -> go.Figure:
             legendgroup="detected", showlegend=(i == 0),
             hovertemplate="detected %{x|%H:%M}"), row=r, col=c)
 
+    shapes: list[dict] = []
     periods = attack_periods(rows)
     kinds = list(dict.fromkeys(k for _, _, k in periods))
     color = {k: ATTACK_COLORS[i % len(ATTACK_COLORS)] for i, k in enumerate(kinds)}
     labeled = set()
     for start, end, kind in periods:
-        fig.add_vrect(x0=start, x1=end, fillcolor=color[kind], opacity=0.25,
-                      line_width=0, layer="below", row="all", col="all")
+        shapes += _band(start, end, len(columns), fillcolor=color[kind],
+                        opacity=0.25, line_width=0, layer="below")
         if kind not in labeled:
-            # Label each type once, at its first period, above the top row of
-            # charts. Alternate two heights so neighbouring labels don't overlap.
-            fig.add_annotation(x=start, y=1.0, xref="x", yref="paper",
-                               text=kind, showarrow=False, xanchor="left",
-                               yanchor="bottom", yshift=LABEL_ROW * (1 + len(labeled) % 2),
-                               font=dict(size=11, color=color[kind]))
+            # Label each type once, at its first period. Cycle through
+            # three heights so neighbouring labels don't overlap.
+            _label(fig, start, kind, 1 + len(labeled) % 3, color[kind])
             labeled.add(kind)
     for kind in kinds:  # legend entries for the shading
         fig.add_trace(go.Scatter(
@@ -217,21 +238,25 @@ def day_figure(rows: pd.DataFrame, feature_set: str, day: str) -> go.Figure:
 
     win = suspect_window(day)
     if win is not None:
-        fig.add_vrect(x0=win[0], x1=win[1], fillcolor="rgba(0,0,0,0)",
-                      line=dict(color=SUSPECT_COLOR, width=2, dash="dash"),
-                      row="all", col="all")
-        fig.add_annotation(x=win[0], y=1.0, xref="x", yref="paper",
-                           text=SUSPECT_LABEL, showarrow=False, xanchor="left",
-                           yanchor="bottom", yshift=LABEL_ROW * 3,
-                           font=dict(size=11, color=SUSPECT_COLOR))
+        shapes += _band(win[0], win[1], len(columns), fillcolor="rgba(0,0,0,0)",
+                        line=dict(color=SUSPECT_COLOR, width=2, dash="dash"))
+        # Right-aligned to the window's end so it stays inside the chart.
+        _label(fig, win[1], SUSPECT_LABEL, 4, SUSPECT_COLOR, xanchor="right")
         fig.add_trace(go.Scatter(
             x=[None], y=[None], mode="lines", name="suspect window",
             line=dict(color=SUSPECT_COLOR, dash="dash", width=2)))
 
     fig.update_layout(
-        height=max(420, 190 * n_rows), margin=dict(t=130, l=40, r=20, b=30),
+        shapes=shapes,
+        height=max(420, 190 * n_rows),
+        margin=dict(t=40 + LABEL_ROW * 5, l=40, r=20, b=30),
         legend=dict(orientation="h", y=-0.04, yanchor="top"),
         title=dict(text=f"{day}: per-minute features", y=0.995),
     )
-    fig.update_xaxes(tickformat="%H:%M")
+    # Fix the time range to the day's data; long labels would otherwise
+    # stretch the axis past the end of the capture.
+    fig.update_xaxes(tickformat="%H:%M",
+                     range=[rows.index.min(), rows.index.max() + pd.Timedelta(minutes=1)])
+    if len(columns) % 2:  # right column's bottom cell is empty: label its last chart
+        fig.update_xaxes(showticklabels=True, row=n_rows - 1, col=2)
     return fig
